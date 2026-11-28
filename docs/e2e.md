@@ -168,17 +168,17 @@ Storage is the reference module because it supports the complete lifecycle.
 
 | Step | Call | Verify |
 |------|------|--------|
-| 1. list | `Storage().List(ctx, "")` | no error; returns `[]Storage` |
+| 1. list | `Storage().List(ctx, storage.ListFilter{})` | no error; returns `[]Storage` |
 | 2. get (absent) | `Storage().Get(ctx, name)` | `IsNotFound` |
 | 3. create | `Storage().Create(ctx, &Options{ID, Type:"dir", Content:["iso","vztmpl"], Path})` | no error |
 | 4. get | `Storage().Get(ctx, name)` | `Storage.Storage == name`, `Type == "dir"`, `Content` contains `iso`, `Path` matches |
 | 5. update | `Storage().Update(ctx, name, &Options{Comment: ptr("e2e"), MaxFiles: ptr(3)})` | no error |
 | 6. get | `Storage().Get(ctx, name)` | `Comment == "e2e"`, `MaxFiles == 3`, `Type`/`Path` unchanged |
 | 7. delete | `Storage().Delete(ctx, name)` | no error |
-| 8. list | `Storage().List(ctx, "")` | `name` absent |
+| 8. list | `Storage().List(ctx, storage.ListFilter{})` | `name` absent |
 
 Additional storage-specific cases:
-- `List` with a `type` filter (e.g. `"dir"`) returns only that type.
+- `List` with `ListFilter{Type: "dir"}` returns only that type.
 - `Create` with missing `ID`/`Type` returns a validation error (client-side).
 - `Delete` of a storage still in use returns an API error (documented, may be
   skipped if the cluster has no such storage).

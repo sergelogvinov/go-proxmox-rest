@@ -43,18 +43,42 @@ func New(c Getter) *Client {
 	return &Client{client: c}
 }
 
-// List retrieves all storages via GET /storage.
+// ListFilter filters the storages returned by GET /storage. Type is sent to
+// the API as the "type" query parameter; every other field is applied
+// client-side after the response is decoded, since Proxmox has no
+// server-side support for them.
+type ListFilter struct {
+	// Type restricts the result to a single plugin type, e.g. "dir",
+	// "zfs", "nfs". Empty fetches every type.
+	Type string
+
+	// StorageID restricts the result to a specific storage ID. Empty
+	// disables the filter.
+	StorageID string
+
+	// Shared, when non-nil, keeps only storages whose Shared flag equals
+	// *Shared. Nil disables the filter.
+	Shared *bool
+
+	// Match, when set, is evaluated last for each storage that passed the
+	// filters above; the storage is kept only if Match returns true. Use it
+	// for conditions List can't express directly, such as a check that
+	// requires another API call. An error return aborts List, and that
+	// error is returned to the caller.
+	Match func(*Storage) (bool, error)
+}
+
+// List retrieves storages via GET /storage and applies filter to the
+// decoded results. A zero ListFilter returns every storage.
 //
-// The optional type filter restricts the result to a single plugin type
-// (e.g. "dir", "zfs", "nfs"); an empty string returns all storages.
 // Proxmox filters the result and returns only storages for which the caller
 // has either privilege on the storage-specific ACL path.
 //
 // +proxmox:rbac:path=/storage/{storage},method=GET,privs=Datastore.Audit;Datastore.AllocateSpace,match=any
-func (c *Client) List(ctx context.Context, storageType string) ([]Storage, error) {
+func (c *Client) List(ctx context.Context, filter ListFilter) ([]Storage, error) {
 	var params map[string]string
-	if storageType != "" {
-		params = map[string]string{"type": storageType}
+	if filter.Type != "" {
+		params = map[string]string{"type": filter.Type}
 	}
 
 	var storages []Storage
@@ -62,7 +86,34 @@ func (c *Client) List(ctx context.Context, storageType string) ([]Storage, error
 		return nil, err
 	}
 
-	return storages, nil
+	out := make([]Storage, 0, len(storages))
+
+	for i := range storages {
+		s := &storages[i]
+
+		if filter.StorageID != "" && s.ID != filter.StorageID {
+			continue
+		}
+
+		if filter.Shared != nil && s.Shared != *filter.Shared {
+			continue
+		}
+
+		if filter.Match != nil {
+			ok, err := filter.Match(s)
+			if err != nil {
+				return nil, err
+			}
+
+			if !ok {
+				continue
+			}
+		}
+
+		out = append(out, *s)
+	}
+
+	return out, nil
 }
 
 // Get retrieves a single storage configuration via GET /storage/{storage}.
