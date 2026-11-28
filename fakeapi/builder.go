@@ -17,6 +17,8 @@ limitations under the License.
 package fakeapi
 
 import (
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/sergelogvinov/go-proxmox-rest/nodes/lxc"
@@ -161,6 +163,47 @@ func (n *Node) AddVM(vmid int, cfg *qemu.Config, opts ...VMOption) *VM {
 	n.state.mu.Unlock()
 
 	return &VM{state: n.state, vm: vm}
+}
+
+// SetAgentResult seeds what the guest agent answers to command (e.g.
+// "get-osinfo"), as the result of Proxmox's {"result": ...} reply. result
+// is marshaled to JSON; a json.RawMessage passes through as is, which lets
+// a test send a reply no Go value would marshal to. It panics if result
+// doesn't marshal. Setting a command again replaces its answer, a
+// FailAgentCommand one included.
+//
+// The command is answered only while the guest is running with the agent
+// enabled in its config, as on real Proxmox; until a command is seeded,
+// calling it fails with a 500.
+func (v *VM) SetAgentResult(command string, result any) *VM {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		panic(fmt.Sprintf("fakeapi: agent result for %q: %v", command, err))
+	}
+
+	v.state.mu.Lock()
+	defer v.state.mu.Unlock()
+
+	if v.vm.agentResults == nil {
+		v.vm.agentResults = map[string]json.RawMessage{}
+	}
+
+	v.vm.agentResults[command] = raw
+
+	return v
+}
+
+// FailAgentCommand makes command fail inside the guest with the agent's
+// error class (e.g. "GenericError") and description. Like real Proxmox,
+// the request still succeeds with HTTP 200 and carries the agent's
+// {"error": {"class": ..., "desc": ...}} as the command's result.
+func (v *VM) FailAgentCommand(command, class, desc string) *VM {
+	type agentError struct {
+		Class string `json:"class"`
+		Desc  string `json:"desc"`
+	}
+
+	return v.SetAgentResult(command, map[string]agentError{"error": {Class: class, Desc: desc}})
 }
 
 // Container is the seeding/mutation handle for one LXC container,

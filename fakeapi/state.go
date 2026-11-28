@@ -17,6 +17,7 @@ limitations under the License.
 package fakeapi
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -159,6 +160,10 @@ type vmState struct {
 	// its index.
 	fwOptions map[string]string
 	fwRules   []map[string]string
+
+	// agentResults holds each guest agent command's seeded result, keyed
+	// by command name. See VM.SetAgentResult and VM.FailAgentCommand.
+	agentResults map[string]json.RawMessage
 }
 
 // poolState is one resource pool and its QEMU guest members, in the

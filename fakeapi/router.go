@@ -67,6 +67,7 @@ func newRouter(state *clusterState) http.Handler {
 	reg("/nodes/{node}/qemu/{vmid}/firewall/options", withNode(state, handleFirewallOptions))
 	reg("/nodes/{node}/qemu/{vmid}/firewall/rules", withNode(state, handleFirewallRules))
 	reg("/nodes/{node}/qemu/{vmid}/firewall/rules/{pos}", withNode(state, handleFirewallRule))
+	reg("/nodes/{node}/qemu/{vmid}/agent/{command}", withNode(state, handleQemuAgent))
 
 	reg("POST /nodes/{node}/lxc", withNode(state, handleLXCCreate))
 	reg("/nodes/{node}/lxc/{vmid}/config", withNode(state, handleLXCConfig))
