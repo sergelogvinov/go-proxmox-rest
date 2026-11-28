@@ -369,6 +369,115 @@ func TestStorageContentCopy(t *testing.T) {
 	}
 }
 
+func TestStorageContentCopyListsRunningTarget(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"), fakeapi.WithManualTasks())
+	cl.Node("pve1").AddStorage("local-lvm", "lvmthin",
+		fakeapi.WithVolume(storage.Volume{VolID: "local-lvm:vm-100-disk-0", VMID: 100, Format: "raw", Size: 10 << 30}))
+
+	c := cl.Client(t)
+	ctx := context.Background()
+	content := c.Nodes("pve1").Storage().Content("local-lvm")
+
+	listed := func(volid string) *storage.Volume {
+		t.Helper()
+
+		vols, err := content.List(ctx, nil)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+
+		for i := range vols {
+			if vols[i].VolID == volid {
+				return &vols[i]
+			}
+		}
+
+		return nil
+	}
+
+	tk, err := content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: "vm-100-disk-1"})
+	if err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+
+	// Proxmox allocates the target before it writes it, so the target is
+	// listed at full size while the copy still runs.
+	if vol := listed("local-lvm:vm-100-disk-1"); vol == nil || vol.Size != 10<<30 {
+		t.Fatalf("expected the running copy's target listed at 10 GiB, got %+v", vol)
+	}
+	if _, err := content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: "vm-100-disk-1"}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("expected a second copy to the running copy's target refused, got %v", err)
+	}
+
+	cl.Tasks().Complete(tk.UPID())
+
+	// A Fail after Complete changes nothing.
+	cl.Tasks().Fail(tk.UPID(), "late")
+
+	status, err := tk.Status(ctx)
+	if err != nil {
+		t.Fatalf("task status: %v", err)
+	}
+	if status.ExitStatus != "OK" {
+		t.Fatalf("expected the completed copy to stay OK after a late Fail, got %+v", status)
+	}
+	if vol := listed("local-lvm:vm-100-disk-1"); vol == nil {
+		t.Fatal("expected the completed copy's target listed")
+	}
+
+	// A failed copy frees its target.
+	tk, err = content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: "vm-100-disk-2"})
+	if err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	if vol := listed("local-lvm:vm-100-disk-2"); vol == nil {
+		t.Fatal("expected the running copy's target listed")
+	}
+
+	cl.Tasks().Fail(tk.UPID(), "command 'dd' failed: exit code 1")
+
+	if vol := listed("local-lvm:vm-100-disk-2"); vol != nil {
+		t.Fatalf("expected the failed copy's target freed, got %+v", vol)
+	}
+
+	// A stopped copy leaves its target behind, as it can on Proxmox.
+	tk, err = content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: "vm-100-disk-3"})
+	if err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	if err := tk.Stop(ctx); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+
+	if vol := listed("local-lvm:vm-100-disk-3"); vol == nil {
+		t.Fatal("expected the stopped copy to leave its target")
+	}
+
+	// A copy failed through AsFailedTask leaves its target behind.
+	cl.FailRequests("POST /nodes/{node}/storage/{storage}/content/{volume...}", fakeapi.AsFailedTask())
+
+	tk, err = content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: "vm-100-disk-4"})
+	if err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+
+	cl.ClearFaults()
+
+	// Under manual tasks the fault fails the task when it completes.
+	cl.Tasks().Complete(tk.UPID())
+
+	status, err = tk.Status(ctx)
+	if err != nil {
+		t.Fatalf("task status: %v", err)
+	}
+	if status.Status != tasks.StateStopped || status.ExitStatus == "OK" {
+		t.Fatalf("expected the copy failed through AsFailedTask, got %+v", status)
+	}
+	if vol := listed("local-lvm:vm-100-disk-4"); vol == nil {
+		t.Fatal("expected the copy failed through AsFailedTask to leave its target")
+	}
+}
+
 func TestManualTasks(t *testing.T) {
 	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"), fakeapi.WithManualTasks())
 	cl.Node("pve1").AddVM(100, &qemu.Config{Name: "web-01"})

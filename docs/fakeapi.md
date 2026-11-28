@@ -268,6 +268,7 @@ type taskState struct {
     ok      bool
     errMsg  string
     apply   func() // staged mutation, run on Complete (§8)
+    undo    func() // frees work listed before the task ends, run on Fail (§8)
 }
 ```
 
@@ -305,7 +306,7 @@ structure that could drift from what the client actually sends.
 | `/nodes/{node}/storage/{storage}/status` | GET | `nodes/storage` | |
 | `/nodes/{node}/storage/{storage}/upload` | POST | `nodes/storage` | task; lists `<storage>:<content>/<filename>` with the upload's size, no bytes kept; refuses an existing file |
 | `/nodes/{node}/storage/{storage}/content` | GET/POST | `nodes/storage` | POST allocates a synthetic volume, no real bytes written anywhere |
-| `/nodes/{node}/storage/{storage}/content/{volume}` | GET/PUT/DELETE | `nodes/storage` | DELETE is unconditional — see §13 |
+| `/nodes/{node}/storage/{storage}/content/{volume}` | GET/POST/PUT/DELETE | `nodes/storage` | DELETE is unconditional — see §13. POST copies the volume like Proxmox: the target is listed at the source's size while the task runs, and Fail frees it |
 | `/nodes/{node}/tasks/{upid}/status` | GET | `nodes/tasks` | |
 | `/nodes/{node}/tasks/{upid}` | DELETE | `nodes/tasks` | `Stop` — marks a manual-mode task failed with `"task stopped"` |
 
@@ -353,6 +354,18 @@ Two modes, selected once at `NewCluster` time:
   test starts the tasks — `cluster.Tasks().Running()` lists the UPIDs still
   running, oldest first; each names its task type (`qmclone`, `imgcopy`,
   ...) as its sixth `:`-separated field.
+
+  In this fake, a copy (`POST` on a storage content volume) is the one
+  task whose work shows before it ends: real Proxmox allocates the target
+  first, so the fake lists it at the source's size while the task runs.
+  `Complete` keeps it. `Fail` frees it at once, where Proxmox frees it
+  only on a best-effort basis, on some storage types in a separate
+  cleanup task. `Tasks().Stop` leaves it, as a stopped copy can on
+  Proxmox.
+
+  A `Fail` on any task that already ended changes nothing, in either
+  mode: whichever of `Complete` and `Fail` ends a task first decides
+  its outcome.
 
 ## 9. Simulating node failure
 
@@ -421,7 +434,8 @@ cluster.FailRequests("POST /nodes/{node}/qemu/{vmid}/clone")
 
 cluster.FailRequests("POST /nodes/{node}/qemu/{vmid}/clone", fakeapi.AsFailedTask())
 // Clone returns a UPID; Wait reports the task failed, but the clone exists —
-// the "task failed partway and left its work behind" case.
+// the "task failed partway and left its work behind" case. A copy failed
+// this way keeps its target listed.
 
 cluster.ClearFaults()
 ```

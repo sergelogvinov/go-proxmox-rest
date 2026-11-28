@@ -57,7 +57,8 @@ func handleTaskStatus(w http.ResponseWriter, r *http.Request, n *nodeState) {
 // handleTaskStop backs DELETE /nodes/{node}/tasks/{upid} — Stop, which
 // only has an effect on a still-running (i.e. WithManualTasks) task: it
 // marks it failed with "task stopped" instead of running its staged
-// mutation.
+// mutation. A copy's target stays listed, as a stopped copy on Proxmox can
+// leave it behind.
 func handleTaskStop(w http.ResponseWriter, r *http.Request, n *nodeState) {
 	upid := r.PathValue("upid")
 

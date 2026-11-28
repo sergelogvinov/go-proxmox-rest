@@ -284,10 +284,11 @@ func handleStorageContentItem(w http.ResponseWriter, r *http.Request, n *nodeSta
 // — Content().Copy. It copies the source volume (already resolved to its
 // full "storage:name" id as full) to a new volume named by the "target"
 // query parameter, on the same storage id but optionally a different node
-// (the "target_node" query parameter). Like guest creation/config changes,
-// this is modeled as a task, matching real Proxmox: the copy is not
-// visible in the target's content list until the task completes, which is
-// immediate in the fake's default instant mode.
+// (the "target_node" query parameter). Like real Proxmox, the copy
+// allocates its target first and lists it at the source's size while the
+// task still writes it. Fail frees the target again. Stop and an
+// AsFailedTask fault leave it behind, as a stopped or partly failed copy
+// can on Proxmox.
 func handleStorageContentCopy(w http.ResponseWriter, r *http.Request, n *nodeState, storageID string, st *storageState, full string) {
 	q := r.URL.Query()
 
@@ -330,25 +331,31 @@ func handleStorageContentCopy(w http.ResponseWriter, r *http.Request, n *nodeSta
 
 	newVolID := storageID + ":" + target
 
+	copyVol := src
+	copyVol.VolID = newVolID
+	copyVol.CTime = time.Now().Unix()
+
 	n.cs.mu.Lock()
 	dup := findVolume(destSt, newVolID) >= 0
+	if !dup {
+		destSt.content = append(destSt.content, copyVol)
+	}
 	n.cs.mu.Unlock()
 	if dup {
 		writeError(w, http.StatusBadRequest, newVolID+" already exists", nil)
 		return
 	}
 
-	upid := n.cs.startTask(r.Context(), n.name, "imgcopy", full, func() error {
+	// The target is already listed, so completing the copy changes nothing.
+	upid := n.cs.startTaskWithUndo(r.Context(), n.name, "imgcopy", full, func() error {
+		return nil
+	}, func() {
 		n.cs.mu.Lock()
 		defer n.cs.mu.Unlock()
 
-		copyVol := src
-		copyVol.VolID = newVolID
-		copyVol.CTime = time.Now().Unix()
-
-		destSt.content = append(destSt.content, copyVol)
-
-		return nil
+		if i := findVolume(destSt, newVolID); i >= 0 {
+			destSt.content = append(destSt.content[:i], destSt.content[i+1:]...)
+		}
 	})
 
 	writeData(w, upid)

@@ -203,6 +203,11 @@ type taskState struct {
 	// task has completed (instant mode never needs it, so it's set only
 	// long enough to let TaskController.Complete run it).
 	apply func() error
+
+	// undo frees the work a task makes visible before it ends, when Fail
+	// ends the task (see startTaskWithUndo). Like apply, it takes state.mu
+	// itself.
+	undo func()
 }
 
 // newClusterState builds an empty state; ClusterOptions populate it.
