@@ -135,6 +135,18 @@ type storageState struct {
 	total        int64
 	used         int64
 	avail        int64
+
+	// copyTargets marks each target a copy allocated, by volid, so the
+	// copy's Fail frees that volume and not a later one that took its
+	// name. removeVolume clears the mark.
+	copyTargets map[string]*copyTarget
+}
+
+// copyTarget marks one copy's target in storageState.copyTargets. Each
+// copy holds its own pointer, so a later copy to the same name never
+// matches it.
+type copyTarget struct {
+	volid string
 }
 
 // vmState is one QEMU guest.
@@ -205,9 +217,15 @@ type taskState struct {
 	apply func() error
 
 	// undo frees the work a task makes visible before it ends, when Fail
-	// ends the task (see startTaskWithUndo). Like apply, it takes state.mu
-	// itself.
+	// ends the task (see startTaskWithUndo). Unlike apply, it runs with
+	// state.mu held, so the task reports failed and its work is gone at
+	// once.
 	undo func()
+
+	// ending is set once Complete, Fail or Stop has claimed the task (see
+	// claimTask), so only the first of them decides its outcome, even
+	// while Complete still runs apply.
+	ending bool
 }
 
 // newClusterState builds an empty state; ClusterOptions populate it.

@@ -317,9 +317,7 @@ func handleQemuDelete(w http.ResponseWriter, r *http.Request, n *nodeState) {
 
 			store, _, _ := strings.Cut(vol, ":")
 			if st := n.storages[store]; st != nil {
-				if idx := findVolume(st, vol); idx >= 0 {
-					st.content = slices.Delete(st.content, idx, idx+1)
-				}
+				removeVolume(st, vol)
 			}
 		}
 

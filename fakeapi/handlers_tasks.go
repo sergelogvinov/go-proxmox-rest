@@ -64,15 +64,14 @@ func handleTaskStop(w http.ResponseWriter, r *http.Request, n *nodeState) {
 
 	n.cs.mu.Lock()
 	ts := n.cs.tasks[upid]
-	running := ts != nil && ts.running
 	n.cs.mu.Unlock()
 	if ts == nil {
 		notFound(w, "task")
 		return
 	}
 
-	if running {
-		finishTask(n.cs, ts, errTaskStopped)
+	if claimTask(n.cs, ts) {
+		finishTask(n.cs, ts, errTaskStopped, false)
 	}
 
 	writeData(w, nil)

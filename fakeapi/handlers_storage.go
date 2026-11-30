@@ -249,7 +249,7 @@ func handleStorageContentItem(w http.ResponseWriter, r *http.Request, n *nodeSta
 		}
 
 		if !manual {
-			st.content = append(st.content[:idx], st.content[idx+1:]...)
+			removeVolume(st, full)
 			n.cs.mu.Unlock()
 
 			// Content().Delete is unconditional in real Proxmox too (see
@@ -266,9 +266,7 @@ func handleStorageContentItem(w http.ResponseWriter, r *http.Request, n *nodeSta
 			n.cs.mu.Lock()
 			defer n.cs.mu.Unlock()
 
-			if i := findVolume(st, full); i >= 0 {
-				st.content = append(st.content[:i], st.content[i+1:]...)
-			}
+			removeVolume(st, full)
 
 			return nil
 		})
@@ -288,7 +286,9 @@ func handleStorageContentItem(w http.ResponseWriter, r *http.Request, n *nodeSta
 // allocates its target first and lists it at the source's size while the
 // task still writes it. Fail frees the target again. Stop and an
 // AsFailedTask fault leave it behind, as a stopped or partly failed copy
-// can on Proxmox.
+// can on Proxmox. Deleting the target while the copy runs is allowed, as
+// DELETE is unconditional (see docs/fakeapi.md §13); Fail then leaves alone
+// any later volume that took the target's name.
 func handleStorageContentCopy(w http.ResponseWriter, r *http.Request, n *nodeState, storageID string, st *storageState, full string) {
 	q := r.URL.Query()
 
@@ -335,10 +335,16 @@ func handleStorageContentCopy(w http.ResponseWriter, r *http.Request, n *nodeSta
 	copyVol.VolID = newVolID
 	copyVol.CTime = time.Now().Unix()
 
+	mark := &copyTarget{volid: newVolID}
+
 	n.cs.mu.Lock()
 	dup := findVolume(destSt, newVolID) >= 0
 	if !dup {
 		destSt.content = append(destSt.content, copyVol)
+		if destSt.copyTargets == nil {
+			destSt.copyTargets = map[string]*copyTarget{}
+		}
+		destSt.copyTargets[newVolID] = mark
 	}
 	n.cs.mu.Unlock()
 	if dup {
@@ -350,15 +356,29 @@ func handleStorageContentCopy(w http.ResponseWriter, r *http.Request, n *nodeSta
 	upid := n.cs.startTaskWithUndo(r.Context(), n.name, "imgcopy", full, func() error {
 		return nil
 	}, func() {
-		n.cs.mu.Lock()
-		defer n.cs.mu.Unlock()
-
-		if i := findVolume(destSt, newVolID); i >= 0 {
-			destSt.content = append(destSt.content[:i], destSt.content[i+1:]...)
+		// Runs with state.mu held. Free the target only if it is still
+		// the one this copy allocated.
+		if destSt.copyTargets[newVolID] == mark {
+			removeVolume(destSt, newVolID)
 		}
 	})
 
 	writeData(w, upid)
+}
+
+// removeVolume drops the first volume named volid from st, with its copy
+// mark (see storageState.copyTargets), and reports whether it found one.
+// Must be called with state.mu held.
+func removeVolume(st *storageState, volid string) bool {
+	i := findVolume(st, volid)
+	if i < 0 {
+		return false
+	}
+
+	st.content = slices.Delete(st.content, i, i+1)
+	delete(st.copyTargets, volid)
+
+	return true
 }
 
 func findVolume(st *storageState, volid string) int {

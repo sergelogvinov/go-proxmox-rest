@@ -19,6 +19,7 @@ package fakeapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -475,6 +476,134 @@ func TestStorageContentCopyListsRunningTarget(t *testing.T) {
 	}
 	if vol := listed("local-lvm:vm-100-disk-4"); vol == nil {
 		t.Fatal("expected the copy failed through AsFailedTask to leave its target")
+	}
+}
+
+// TestStorageContentCopyFailKeepsLaterVolume fails a copy whose target was
+// deleted and taken by a second copy while it ran: Fail must free only the
+// volume the failing copy allocated, not the one now under that name.
+func TestStorageContentCopyFailKeepsLaterVolume(t *testing.T) {
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"), fakeapi.WithManualTasks())
+	cl.Node("pve1").AddStorage("local-lvm", "lvmthin",
+		fakeapi.WithVolume(storage.Volume{VolID: "local-lvm:vm-100-disk-0", VMID: 100, Format: "raw", Size: 10 << 30}))
+
+	c := cl.Client(t)
+	ctx := context.Background()
+	content := c.Nodes("pve1").Storage().Content("local-lvm")
+
+	first, err := content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: "vm-100-disk-1"})
+	if err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+
+	del, err := content.Delete(ctx, "vm-100-disk-1", 0)
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	cl.Tasks().Complete(del.UPID())
+
+	second, err := content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: "vm-100-disk-1"})
+	if err != nil {
+		t.Fatalf("second copy: %v", err)
+	}
+
+	cl.Tasks().Fail(first.UPID(), "command 'dd' failed: exit code 1")
+	cl.Tasks().Complete(second.UPID())
+
+	if _, err := content.Get(ctx, "vm-100-disk-1"); err != nil {
+		t.Fatalf("expected the second copy's target kept after the first copy failed, got %v", err)
+	}
+}
+
+// TestManualTasksCompleteRacingFail completes and fails each task at once
+// from two goroutines: whichever wins, the task's outcome must match the
+// state, so a started VM reports OK and a failed start leaves it stopped
+// (run with -race).
+func TestManualTasksCompleteRacingFail(t *testing.T) {
+	const vms = 50
+
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"), fakeapi.WithManualTasks())
+	for vmid := 100; vmid < 100+vms; vmid++ {
+		cl.Node("pve1").AddVM(vmid, &qemu.Config{Name: "web"})
+	}
+
+	c := cl.Client(t)
+	ctx := context.Background()
+
+	for vmid := 100; vmid < 100+vms; vmid++ {
+		tk, err := c.Nodes("pve1").Qemu().Start(ctx, vmid, nil)
+		if err != nil {
+			t.Fatalf("start %d: %v", vmid, err)
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cl.Tasks().Fail(tk.UPID(), "boom")
+		}()
+		cl.Tasks().Complete(tk.UPID())
+		<-done
+
+		ts, err := tk.Status(ctx)
+		if err != nil {
+			t.Fatalf("task status %d: %v", vmid, err)
+		}
+		vm, err := c.Nodes("pve1").Qemu().Status(ctx, vmid)
+		if err != nil {
+			t.Fatalf("status %d: %v", vmid, err)
+		}
+
+		if started := vm.Status == qemu.VMStatusRunning; started != (ts.ExitStatus == "OK") {
+			t.Fatalf("VM %d: task exit %q but VM %s", vmid, ts.ExitStatus, vm.Status)
+		}
+	}
+}
+
+// TestStorageContentCopyFailFreesTargetAtOnce lists the storage while a
+// copy is failed: once its task reports failed, its target must be gone
+// (run with -race).
+func TestStorageContentCopyFailFreesTargetAtOnce(t *testing.T) {
+	const copies = 50
+
+	cl := fakeapi.NewCluster(t, fakeapi.WithNodes("pve1"), fakeapi.WithManualTasks())
+	cl.Node("pve1").AddStorage("local-lvm", "lvmthin",
+		fakeapi.WithVolume(storage.Volume{VolID: "local-lvm:vm-100-disk-0", VMID: 100, Format: "raw", Size: 10 << 30}))
+
+	c := cl.Client(t)
+	ctx := context.Background()
+	content := c.Nodes("pve1").Storage().Content("local-lvm")
+
+	for i := 1; i <= copies; i++ {
+		name := fmt.Sprintf("vm-100-disk-%d", i)
+
+		tk, err := content.Copy(ctx, "vm-100-disk-0", &storage.CopyOptions{Target: name})
+		if err != nil {
+			t.Fatalf("copy %s: %v", name, err)
+		}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cl.Tasks().Fail(tk.UPID(), "boom")
+		}()
+
+		for {
+			ts, err := tk.Status(ctx)
+			if err != nil {
+				t.Fatalf("task status %s: %v", name, err)
+			}
+			if ts.Status != tasks.StateStopped {
+				continue
+			}
+
+			if _, err := content.Get(ctx, name); err == nil {
+				t.Fatalf("%s: the copy reports failed but its target is still listed", name)
+			}
+
+			break
+		}
+
+		<-done
 	}
 }
 

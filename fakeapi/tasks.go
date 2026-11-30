@@ -62,7 +62,8 @@ func (s *clusterState) startTask(ctx context.Context, node, typ, id string, appl
 // startTaskWithUndo is startTask for a task whose work real Proxmox makes
 // visible before the task ends, such as a copy's target. When Fail ends
 // the task, undo frees that work, the way Proxmox frees the target of a
-// copy whose import fails. Stop and an AsFailedTask fault leave it behind.
+// copy whose import fails. undo runs with state.mu held. Stop and an
+// AsFailedTask fault leave the work behind.
 func (s *clusterState) startTaskWithUndo(ctx context.Context, node, typ, id string, apply func() error, undo func()) string {
 	apply = taskFault(ctx, apply)
 
@@ -80,10 +81,13 @@ func (s *clusterState) startTaskWithUndo(ctx context.Context, node, typ, id stri
 	}
 
 	// A manual task is staged before it is listed, so a Complete racing
-	// this request finds its apply.
+	// this request finds its apply. An instant task is claimed before it
+	// is listed, so a Fail racing this request cannot end it first.
 	manual := s.manual
 	if manual {
 		ts.apply = apply
+	} else {
+		ts.ending = true
 	}
 
 	s.tasks[upid] = ts
@@ -93,25 +97,41 @@ func (s *clusterState) startTaskWithUndo(ctx context.Context, node, typ, id stri
 		return upid
 	}
 
-	finishTask(s, ts, apply())
+	finishTask(s, ts, apply(), false)
 
 	return upid
 }
 
-// finishTask records apply's outcome on ts and clears its running flag.
-// Called either synchronously by startTask (instant mode) or later by
-// TaskController.Complete (manual mode). The first call ends the task and
-// returns its undo, so whichever of Complete, Fail and Stop ends a task
-// first decides its outcome; a later call changes nothing and returns nil.
-func finishTask(s *clusterState, ts *taskState, err error) func() {
+// claimTask marks a running task as ending and reports whether this
+// caller claimed it. Only the first of Complete, Fail and Stop to claim a
+// task ends it and decides its outcome; a later one changes nothing.
+func claimTask(s *clusterState, ts *taskState) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !ts.running {
-		return nil
+	if !ts.running || ts.ending {
+		return false
 	}
 
-	undo := ts.undo
+	ts.ending = true
+
+	return true
+}
+
+// finishTask records the outcome of a task its caller has claimed (see
+// claimTask) and clears its running flag. When undo is set, it also runs
+// the task's undo in the same critical section, so the task never reports
+// failed while its work still shows. Called synchronously by startTask
+// (instant mode), or by TaskController.Complete, TaskController.Fail or
+// handleTaskStop (manual mode).
+func finishTask(s *clusterState, ts *taskState, err error, undo bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if undo && ts.undo != nil {
+		ts.undo()
+	}
+
 	ts.running = false
 	ts.endTime = time.Now().Unix()
 	ts.apply = nil
@@ -123,8 +143,6 @@ func finishTask(s *clusterState, ts *taskState, err error) func() {
 	} else {
 		ts.ok = true
 	}
-
-	return undo
 }
 
 // TaskController drives the async task engine under WithManualTasks,
@@ -134,21 +152,23 @@ type TaskController struct {
 }
 
 // Complete applies a manual-mode task's staged mutation and flips it to
-// StateStopped/"OK". A no-op if upid is unknown or already finished.
+// StateStopped/"OK". A no-op if upid is unknown, already finished, or
+// already claimed by a racing Complete, Fail or Stop.
 func (tc *TaskController) Complete(upid string) {
 	tc.state.mu.Lock()
 	ts := tc.state.tasks[upid]
 	var apply func() error
-	if ts != nil {
+	if ts != nil && ts.running && !ts.ending && ts.apply != nil {
 		apply = ts.apply
+		ts.ending = true
 	}
 	tc.state.mu.Unlock()
 
-	if ts == nil || apply == nil {
+	if apply == nil {
 		return
 	}
 
-	finishTask(tc.state, ts, apply())
+	finishTask(tc.state, ts, apply(), false)
 }
 
 // Running returns the UPIDs of every task still running, oldest first —
@@ -178,8 +198,9 @@ func (tc *TaskController) Running() []string {
 
 // Fail discards a manual-mode task's staged mutation, frees any work it
 // already made visible (see startTaskWithUndo) and flips it to
-// StateStopped with ExitStatus set to message. A no-op if upid is unknown
-// or already finished.
+// StateStopped with ExitStatus set to message. A no-op if upid is
+// unknown, already finished, or already claimed by a racing Complete or
+// Stop.
 func (tc *TaskController) Fail(upid, message string) {
 	tc.state.mu.Lock()
 	ts := tc.state.tasks[upid]
@@ -189,7 +210,9 @@ func (tc *TaskController) Fail(upid, message string) {
 		return
 	}
 
-	if undo := finishTask(tc.state, ts, fmt.Errorf("%s", message)); undo != nil {
-		undo()
+	if !claimTask(tc.state, ts) {
+		return
 	}
+
+	finishTask(tc.state, ts, fmt.Errorf("%s", message), true)
 }

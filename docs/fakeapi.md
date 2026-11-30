@@ -363,9 +363,15 @@ Two modes, selected once at `NewCluster` time:
   cleanup task. `Tasks().Stop` leaves it, as a stopped copy can on
   Proxmox.
 
-  A `Fail` on any task that already ended changes nothing, in either
-  mode: whichever of `Complete` and `Fail` ends a task first decides
-  its outcome.
+  Deleting the target while its copy runs is allowed, as `DELETE` is
+  unconditional (§13). Real Proxmox would hold a lock on the volume. The
+  copy then still completes OK with no target listed. A later `Fail`
+  frees only the volume the copy allocated, never a later one that took
+  its name.
+
+  A `Complete`, `Fail` or `Stop` on a task that already ended, or that
+  another of them is already ending, changes nothing, in either mode:
+  whichever claims a task first decides its outcome.
 
 ## 9. Simulating node failure
 
