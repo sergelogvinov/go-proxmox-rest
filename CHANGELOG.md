@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/sergelogvinov/go-proxmox-rest/compare/v0.2.1...v0.3.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* storage.Client.List now takes a ListFilter instead of a type string; use List(ctx, storage.ListFilter{Type: "dir"}).
+
+### Features
+
+* filter List with ListFilter ([fccc075](https://github.com/sergelogvinov/go-proxmox-rest/commit/fccc075c62a05200721c202834046afc31e02678))
+
+
+### Bug Fixes
+
+* **fakeapi:** free only a failed copy's own target, end tasks once ([8c9b50e](https://github.com/sergelogvinov/go-proxmox-rest/commit/8c9b50eae7219d008cc6166c47bcf75138e73453))
+* **fakeapi:** list a copy's target while the copy runs ([ca6aa7c](https://github.com/sergelogvinov/go-proxmox-rest/commit/ca6aa7c9eca954a05f7165001cb7bd7817bcb783))
+* return the guest's own error from agent commands ([f68aa27](https://github.com/sergelogvinov/go-proxmox-rest/commit/f68aa2729f6e0af7d5c7f1c84d0b124812122e4c))
+
 ## [0.2.1](https://github.com/sergelogvinov/go-proxmox-rest/compare/v0.2.0...v0.2.1) (2026-10-31)
 
 
